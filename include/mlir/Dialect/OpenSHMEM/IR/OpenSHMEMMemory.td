@@ -34,7 +34,7 @@ def OpenSHMEM_MallocOp : OpenSHMEM_Op<"malloc", []> {
     ```
   }];
 
-  let arguments = (ins Index:$size);
+  let arguments = (ins UI64:$size);
   
   let results = (outs 
     MemRefOf<[AnyTypeOf<[I8, I16, I32, I64, F16, F32, F64, F128]>]>:$ptr

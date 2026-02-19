@@ -34,6 +34,7 @@
 #include "mlir/Support/LLVM.h"
 #include "mlir/Target/LLVMIR/TypeToLLVM.h"
 #include "mlir/Transforms/DialectConversion.h"
+
 #include "llvm/ADT/TypeSwitch.h"
 #include "llvm/Support/Casting.h"
 #include <memory>
@@ -79,6 +80,7 @@ struct ConvertOpenSHMEMToLLVMPass : public OperationPass<ModuleOp> {
     // Configure conversion target
     target.addLegalDialect<LLVM::LLVMDialect>();
     target.addIllegalDialect<openshmem::OpenSHMEMDialect>();
+    target.addIllegalDialect<memref::MemRefDialect>();
 
     // Populate conversion patterns
     openshmem::populateOpenSHMEMToLLVMConversionPatterns(converter, patterns);
@@ -153,8 +155,43 @@ struct MemRefDeallocOpLowering
 void openshmem::populateOpenSHMEMToLLVMConversionPatterns(
     LLVMTypeConverter &converter, RewritePatternSet &patterns) {
 
+  // Add conversion for symmetric memory space attribute
+  converter.addTypeAttributeConversion(
+      [](Type type,
+         Attribute attr) -> TypeConverter::AttributeConversionResult {
+        if (llvm::isa<BaseMemRefType>(type) &&
+            llvm::isa<openshmem::SymmetricMemorySpaceAttr>(attr)) {
+          // Map symmetric memory space to address space 0 (default)
+          return IntegerAttr::get(IntegerType::get(type.getContext(), 64), 0);
+        }
+        return TypeConverter::AttributeConversionResult::na();
+      });
+
   // Add type conversions for OpenSHMEM types
   // Note: OpenSHMEM_Retval has been removed and replaced with I32
+
+  // Add source materialization to handle cases where we need to convert back to
+  // MemRef (e.g. from unrealized_conversion_cast)
+  converter.addSourceMaterialization([&](OpBuilder &builder,
+                                         MemRefType resultType,
+                                         ValueRange inputs,
+                                         Location loc) -> Value {
+    if (inputs.size() != 1)
+      return Value();
+    return builder.create<UnrealizedConversionCastOp>(loc, resultType, inputs)
+        .getResult(0);
+  });
+
+  // Add target materialization to handle cases where we need to convert from
+  // MemRef
+  converter.addTargetMaterialization([&](OpBuilder &builder, Type resultType,
+                                         ValueRange inputs, Location loc,
+                                         Type originalType) -> Value {
+    if (inputs.size() != 1)
+      return Value();
+    return builder.create<UnrealizedConversionCastOp>(loc, resultType, inputs)
+        .getResult(0);
+  });
 
   // Add conversion for memref types
   converter.addConversion([](MemRefType type) -> Type {
@@ -196,6 +233,9 @@ void openshmem::populateOpenSHMEMToLLVMConversionPatterns(
   populateAtomicOpsToLLVMConversionPatterns(converter, patterns);
   populateSyncOpsToLLVMConversionPatterns(converter, patterns);
   populatePt2ptSyncOpsToLLVMConversionPatterns(converter, patterns);
+
+  // Add standard MemRef to LLVM conversion patterns
+  mlir::populateFinalizeMemRefToLLVMConversionPatterns(converter, patterns);
 }
 
 //===----------------------------------------------------------------------===//
